@@ -33,6 +33,8 @@
 
 Открой **«…» → «Крышка MacBook» → «Открытая и закрытая»**. Нажми **«Включить»**, подтверди системный запрос администратора и дождись зелёной точки. Только после этого закрывай крышку. Разрешение нужно для временного изменения системной настройки сна. Пароль получает macOS.
 
+По результатам пользовательской проверки 02.01.2027 Mac с закрытой крышкой проработал пять часов и не уснул после завершения задачи ИИ.
+
 Первый раз проверь режим на короткой задаче. Его работа зависит от модели Mac и версии macOS. **Оставляй работающий MacBook на твёрдой поверхности с доступом воздуха. Перед тем как убрать его в сумку или рюкзак, выключи Mac Awake и дай ноутбуку уснуть.**
 
 ### Если нужно уйти на пару часов
@@ -93,6 +95,8 @@ The password prompt, screen saver and manual screen lock are controlled by macOS
 ### Close your MacBook’s lid
 
 Choose **… → MacBook lid → Open and closed lid**. Click **Turn on**, approve the macOS administrator prompt and wait for the green dot before closing the lid. macOS needs permission to change the system sleep setting temporarily. It handles your password.
+
+In a user-reported test on 2027-01-02, the Mac stayed awake for five hours with the lid closed, including after the AI task finished.
 
 Try a short task first. Support varies by Mac model and macOS version. **Keep your MacBook on a hard, well-ventilated surface. Turn off Mac Awake and let the Mac sleep before putting it in a bag.**
 

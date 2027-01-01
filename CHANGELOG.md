@@ -10,6 +10,8 @@
 - Updated the help and guide to explain sleep versus screen locking.
 - Verified both assertions, reactivation, release and watchdog tests.
 
+**02.01.2027 — реальный тест / real-world test:** пользователь подтвердил пять часов непрерывной работы Mac с закрытой крышкой, включая период после завершения задачи ИИ. / The user confirmed five hours of continued operation with the lid closed, including after the AI task completed.
+
 ## 1.0.0 · 2027-01-01
 
 По правому клику на значок можно включить или выключить Mac Awake и полностью выйти из приложения. Обновлены справка и инструкция по установке для обеих языковых версий.
