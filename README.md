@@ -1,14 +1,14 @@
 # Mac Awake
 
-[English](#english) · [Скачать для Mac с чипом Apple](https://github.com/doublden/mac-awake/raw/v1.0.0/downloads/Mac-Awake-1.0.0-arm64.zip)
+[English](#english) · [Скачать для Mac с чипом Apple](https://github.com/doublden/mac-awake/raw/v1.0.1/downloads/Mac-Awake-1.0.1-arm64.zip)
 
-**Mac Awake не даёт Mac уснуть, пока ты отошёл.** Можно оставить ИИ-помощника заканчивать задачу, запустить сборку проекта или поставить на скачивание большой файл. Экран может погаснуть или заблокироваться, а работа на компьютере продолжится.
+**Mac Awake не даёт Mac уснуть, пока ты отошёл.** Можно оставить ИИ-помощника заканчивать задачу, запустить сборку проекта или поставить на скачивание большой файл. По умолчанию приложение предотвращает автоматический сон компьютера и выключение экрана при бездействии.
 
 Приложение живёт в строке меню рядом с часами. Работает от сети и от аккумулятора. На MacBook можно отдельно разрешить работу с закрытой крышкой.
 
 ## Как установить
 
-1. [Скачай Mac Awake 1.0.0](https://github.com/doublden/mac-awake/raw/v1.0.0/downloads/Mac-Awake-1.0.0-arm64.zip). Готовая сборка подходит для Mac с чипом Apple и macOS 13 или новее. Проверить свой Mac можно в меню  → «Об этом Mac».
+1. [Скачай Mac Awake 1.0.1](https://github.com/doublden/mac-awake/raw/v1.0.1/downloads/Mac-Awake-1.0.1-arm64.zip). Готовая сборка подходит для Mac с чипом Apple и macOS 13 или новее. Проверить свой Mac можно в меню  → «Об этом Mac».
 2. Дважды нажми на ZIP-файл. Перетащи **Mac Awake.app** в папку **Программы**.
 3. Открой Mac Awake из «Программ». Рядом с часами появится полумесяц с красной точкой. Основное окно открывается по нажатию на этот значок.
 
@@ -16,12 +16,18 @@
 
 ## Как оставить Mac работать
 
-Нажми на полумесяц и выбери **«Включить»**. Появится молния с зелёной точкой. Теперь можно заблокировать экран и отойти.
+Нажми на полумесяц и выбери **«Включить»**. Появится молния с зелёной точкой. Теперь можно отойти. Mac и дисплей защищены от автоматического сна.
 
 - **Левый клик** открывает окно с таймером, справкой и настройками.
 - **Правый клик** или **Control + клик** открывает быстрое меню. На трекпаде можно нажать двумя пальцами, если этот жест включён.
 - **«Выключить»** возвращает обычный режим сна. Значок остаётся рядом с часами.
 - **«Выйти из Mac Awake»** также закрывает приложение. Чтобы открыть его снова, нажми ⌘ + Пробел и введи Mac Awake.
+
+### Экран и блокировка
+
+В **«…» → «Экран»** по умолчанию включено **«Не выключать экран»**. Пока Mac Awake активен, macOS получает отдельные запросы на предотвращение сна системы и дисплея. Если хочется экономить заряд, отключи эту галочку и снова нажми «Включить». Mac продолжит выполнять задачи, даже если дисплей погаснет.
+
+Пароль после выключения дисплея, запуск заставки и ручная блокировка управляются самой macOS. В **Системных настройках → Экран блокировки** можно настроить интервал запроса пароля. [Инструкция Apple](https://support.apple.com/ru-ru/guide/mac-help/mchlp2270/mac). Mac Awake не меняет пароль и настройки безопасности. При закрытии крышки встроенный экран выключается.
 
 ### Если хочешь закрыть крышку
 
@@ -37,7 +43,7 @@
 
 ### Если работаешь без зарядки
 
-В **«…» → «Источник питания»** выбери **«От сети и батареи»**. При заряде 15% или ниже Mac Awake перестанет удерживать Mac от сна. В режиме **«Только от сети»** это произойдёт сразу после отключения зарядки. После смены режима питания или крышки нажми **«Включить»** заново.
+В **«…» → «Источник питания»** выбери **«От сети и батареи»**. При заряде 15% или ниже Mac Awake перестанет удерживать Mac от сна. В режиме **«Только от сети»** это произойдёт сразу после отключения зарядки. После смены режима питания, крышки или экрана нажми **«Включить»** заново.
 
 ### Как добавить значок в Dock или на рабочий стол
 
@@ -55,9 +61,9 @@ Mac Awake работает локально, не собирает аналит�
 
 ## English
 
-[Download Mac Awake 1.0.0 for Apple silicon](https://github.com/doublden/mac-awake/raw/v1.0.0/downloads/Mac-Awake-1.0.0-arm64.zip) · [Русский](#mac-awake)
+[Download Mac Awake 1.0.1 for Apple silicon](https://github.com/doublden/mac-awake/raw/v1.0.1/downloads/Mac-Awake-1.0.1-arm64.zip) · [Русский](#mac-awake)
 
-**Mac Awake keeps your Mac awake while you step away.** Let an AI assistant finish a task, build a project or download a large file. Your screen can go dark or lock while your Mac keeps working.
+**Mac Awake keeps your Mac awake while you step away.** Let an AI assistant finish a task, build a project or download a large file. By default, the app prevents idle sleep of both the Mac and the display.
 
 Mac Awake lives in the menu bar near the clock. It works on battery or AC power, with an optional closed-lid mode for MacBooks.
 
@@ -71,12 +77,18 @@ This build is signed locally and has not been notarized by Apple. If macOS block
 
 ### Keep your Mac awake
 
-Click the crescent, then **Turn on**. A lightning bolt with a green dot means you can lock the screen and step away.
+Click the crescent, then **Turn on**. A lightning bolt with a green dot means idle sleep protection is active.
 
 - **Click** the icon for the timer, help and settings.
 - **Right-click** or **Control-click** for quick controls. On a trackpad, you can also use a two-finger click if enabled.
 - **Turn off** restores normal sleep and leaves the icon in the menu bar.
 - **Quit Mac Awake** also closes the app. Press ⌘ + Space and type Mac Awake to open it again.
+
+### Display and screen locking
+
+**… → Display → Keep display awake** is enabled by default. While Mac Awake is active, it requests separate system and display idle-sleep protection. To save battery, uncheck this option and click Turn on again. Your Mac keeps working even if the display turns off.
+
+The password prompt, screen saver and manual screen lock are controlled by macOS. You can adjust the password delay in **System Settings → Lock Screen**. [Apple’s guide](https://support.apple.com/en-us/guide/mac-help/mchlp2270/mac). Mac Awake leaves your password and security settings unchanged. Closing the lid turns off the built-in display.
 
 ### Close your MacBook’s lid
 
@@ -92,7 +104,7 @@ When time runs out, Mac Awake asks macOS to sleep even if your task is still run
 
 ### Work on battery
 
-Choose **… → Power source → AC and battery**. At 15% battery or below, Mac Awake allows normal sleep. In **AC only** mode, unplugging the charger ends the session. Click **Turn on** again after changing power or lid settings.
+Choose **… → Power source → AC and battery**. At 15% battery or below, Mac Awake allows normal sleep. In **AC only** mode, unplugging the charger ends the session. Click **Turn on** again after changing power, lid or display settings.
 
 ### Add a shortcut
 
