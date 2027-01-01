@@ -220,7 +220,13 @@ final class AwakeModel: ObservableObject {
         }
         updateRemaining()
     }
-    func toggle() { if enabled { stop() } else if !busy { start() } }
+    var actionTitle: String { enabled ? t("Выключить", "Turn off") : t("Включить", "Turn on") }
+    var quitTitle: String { t("Выйти из Mac Awake", "Quit Mac Awake") }
+    func setEnabled(_ value: Bool) {
+        guard !busy, enabled != value else { return }
+        if value { start() } else { stop() }
+    }
+    func toggle() { setEnabled(!enabled) }
     func start() {
         guard !busy, !enabled else { return }
         let p = PowerSnapshot.current()
@@ -376,7 +382,7 @@ struct Panel: View {
             else if let minutes = model.selectedMinutes { Text(t("Таймер: \(minutes) мин", "Timer: \(minutes) min")).font(.caption).foregroundStyle(.secondary) }
             if !model.message.isEmpty { Text(model.message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled) }
             Button { model.toggle() } label: {
-                Text(model.enabled ? t("Выключить", "Turn off") : t("Включить", "Turn on"))
+                Text(model.actionTitle)
                     .font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 7)
             }
             .buttonStyle(.borderedProminent).tint(model.enabled ? Color.secondary : Color.accentColor).disabled(model.busy)
@@ -404,7 +410,7 @@ struct Panel: View {
                 Text("English").tag(Language.en)
             }.pickerStyle(.segmented).labelsHidden()
             Divider()
-            Button(t("Выйти из Mac Awake", "Quit Mac Awake")) { NSApplication.shared.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
+            Button(model.quitTitle) { NSApplication.shared.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
         }.disabled(model.busy)
     }
     private var timer: some View {
@@ -431,14 +437,16 @@ struct Panel: View {
     }
     private var help: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(t("Mac Awake сохраняет работу локальных проектов, ChatGPT и Codex, не позволяя Mac автоматически уснуть.", "Mac Awake keeps local projects, ChatGPT and Codex running by preventing automatic sleep."))
-            Text(t("1. Выбери питание и режим крышки в настройках.\n2. Нажми «Включить». Для закрытой крышки подтверди запрос администратора.\n3. При необходимости установи таймер.", "1. Choose power and lid modes in Settings.\n2. Click Turn on. Approve the admin request for closed-lid mode.\n3. Set a timer if needed."))
-            Text(t("Экран может погаснуть и Mac может заблокироваться — это не сон. На батарее защита отключается при 15%. Не оставляй работающий Mac в закрытом рюкзаке: обеспечь вентиляцию.", "The display may turn off or lock — this is not sleep. Protection stops at 15% battery. Do not keep a running Mac in a closed bag: ensure ventilation."))
+            Text(t("Mac Awake не даёт Mac уснуть, пока ты отошёл. Можно оставить ИИ-помощника за работой, собрать проект или скачать большой файл.", "Mac Awake keeps your Mac awake while you step away. Let an AI assistant finish a task, build a project or download a large file."))
+            Text(t("Нажми «Включить». Молния с зелёной точкой означает, что Mac продолжает работать, даже если экран погас или заблокирован.", "Click Turn on. A bolt with a green dot means your Mac stays awake even when the screen goes dark or locks."))
+            Text(t("Хочешь закрыть крышку? Перед включением открой «…» и выбери «Открытая и закрытая». Подтверди запрос macOS и дождись зелёной точки.", "Want to close the lid? Before turning on, open … and choose Open and closed lid. Approve the macOS prompt and wait for the green dot."))
+            Text(t("Таймер задаёт время до сна. Чтобы вернуть обычный режим сна или выйти из приложения, нажми правой кнопкой на значок в строке меню.", "Set the timer to put your Mac to sleep later. Right-click the menu bar icon to restore normal sleep or quit the app."))
+            Text(t("На батарее Mac Awake выключается при 15% заряда. Оставь Mac на твёрдой поверхности с доступом воздуха. Не убирай работающий ноутбук в сумку.", "On battery, Mac Awake turns off at 15%. Keep your Mac on a hard, ventilated surface. Never put it in a bag while running."))
                 .foregroundStyle(.secondary)
-            Text(t("При непредвиденном сбое режима крышки: sudo pmset -a disablesleep 0", "If closed-lid mode fails unexpectedly: sudo pmset -a disablesleep 0")).foregroundStyle(.secondary)
+            Link(t("Инструкция и восстановление сна", "Guide and sleep recovery"), destination: URL(string: "https://github.com/doublden/mac-awake" + t("#recovery-ru", "#recovery-en"))!)
             Divider()
             Link("GITHUB doublden", destination: URL(string: "https://github.com/doublden")!)
-            Text("Mac Awake " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1") + " · © 2027 doublden").font(.caption).foregroundStyle(.secondary)
+            Text("Mac Awake " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0") + " · © 2027 doublden").font(.caption).foregroundStyle(.secondary)
         }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -479,7 +487,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = controller
         popover.contentSize = panelSize
         status.button?.target = self
-        status.button?.action = #selector(showPanel)
+        status.button?.action = #selector(statusClicked)
+        status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         model.statusChanged = { [weak self] in self?.refresh() }
         refresh()
         // Closed-lid mode always requires an explicit action; do not request authorization on launch.
@@ -488,6 +497,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.button?.image = trayImage(active: model.enabled)
         status.button?.toolTip = model.enabled ? model.t("Mac Awake работает", "Mac Awake is running") : model.t("Mac Awake не работает", "Mac Awake is not running")
         status.button?.setAccessibilityLabel(status.button?.toolTip ?? "Mac Awake")
+    }
+    @objc private func statusClicked() {
+        let event = NSApp.currentEvent
+        guard event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true else {
+            showPanel()
+            return
+        }
+        guard let button = status.button, let event else { return }
+        popover.close()
+        // A temporary menu leaves the status button's normal left click intact.
+        NSMenu.popUpContextMenu(quickMenu(), with: event, for: button)
+    }
+    func quickMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let item = menu.addItem(withTitle: model.actionTitle, action: model.enabled ? #selector(turnOff) : #selector(turnOn), keyEquivalent: "")
+        item.target = self
+        item.isEnabled = !model.busy
+        menu.addItem(.separator())
+        menu.addItem(withTitle: model.quitTitle,
+                     action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
+        return menu
+    }
+    // The timer or power policy can end the session while the menu is open.
+    @objc private func turnOff() {
+        model.setEnabled(false)
+    }
+    @objc private func turnOn() {
+        guard !model.enabled, !model.busy else { return }
+        model.setEnabled(true)
+        if !model.enabled && !model.busy && !popover.isShown { showPanel() }
     }
     @objc func showPanel() {
         guard let button = status.button else { return }
@@ -533,7 +573,27 @@ if CommandLine.arguments.contains("--self-test") {
     let decoded = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     shell.waitUntilExit()
     check(shell.terminationStatus == 0 && decoded == expected, "encoded shell command and path escaping")
-    print("PASS: assertion, power and flag parsing, watchdog syntax, command encoding")
+    let model = AwakeModel()
+    model.lidMode = .open
+    model.powerMode = .all
+    let power = PowerSnapshot.current()
+    if power.ac || (power.percent ?? 0) > 15 {
+        for language in [Language.ru, .en] {
+            model.language = language
+            check(model.actionTitle == (language == .ru ? "Включить" : "Turn on"), "start title")
+            check(model.quitTitle == (language == .ru ? "Выйти из Mac Awake" : "Quit Mac Awake"), "quit title")
+            model.setEnabled(true)
+            check(model.enabled && registered(), "start open-lid session")
+            check(model.actionTitle == (language == .ru ? "Выключить" : "Turn off"), "stop title")
+            model.setEnabled(false)
+            model.setEnabled(false)
+            check(!model.enabled && !registered(), "stop and stale menu action")
+        }
+        model.start()
+        model.shutdown()
+        check(!registered(), "quit releases assertion")
+    }
+    print("PASS: menu commands (RU/EN), shutdown, assertion, power and flag parsing, watchdog syntax, command encoding")
     exit(0)
 }
 let app = NSApplication.shared

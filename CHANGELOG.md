@@ -1,6 +1,17 @@
-# Журнал версий — Mac Awake
+# Mac Awake · Журнал изменений / Changelog
 
-Блог разработки: новые записи добавляются сверху, история предыдущих версий сохраняется.
+## 1.0.0 · 2027-01-01
+
+По правому клику на значок можно включить или выключить Mac Awake и полностью выйти из приложения. Обновлены справка и инструкция по установке для обеих языковых версий.
+
+Right-click the menu bar icon to turn Mac Awake on or off, or quit the app. Both languages now include a new help page and a step-by-step setup guide.
+
+**Проверки / Checks** — [результаты и ограничения / results and limitations](STATUS.md).
+
+**Дальше / Next** — проверить закрытую крышку и сон по таймеру на других моделях Mac / test closed-lid mode and timer sleep on more Mac models.
+
+<details>
+<summary>История разработки / Development history</summary>
 
 ## 0.2.1 — 2027-01-01
 
@@ -68,3 +79,5 @@
 
 ### Следующий шаг
 - Согласовать MVP и начать разработку.
+
+</details>
