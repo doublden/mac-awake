@@ -1,159 +1,473 @@
 import AppKit
-import IOKit.pwr_mgt
+import SwiftUI
 import Foundation
+import IOKit.pwr_mgt
+import Darwin
 
-private let appName = "Mac Awake"
+func run(_ args: [String]) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+    p.arguments = args
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do { try p.run() } catch { return (-1, error.localizedDescription) }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+struct PowerSnapshot {
+    let ac: Bool
+    let percent: Int?
+    static func parse(_ text: String) -> Self {
+        let percent = text.range(of: #"\d{1,3}%"#, options: .regularExpression)
+            .flatMap { Int(text[$0].dropLast()) }
+        return .init(ac: text.contains("AC Power"), percent: percent)
+    }
+    static func current() -> Self { parse(run(["-g", "batt"]).1) }
+}
+
+func sleepDisabled(_ output: String) -> Bool? {
+    for line in output.split(separator: "\n") {
+        let fields = line.split(whereSeparator: \.isWhitespace)
+        if fields.first?.lowercased() == "sleepdisabled", fields.count == 2 {
+            return fields[1] == "1" ? true : fields[1] == "0" ? false : nil
+        }
+    }
+    return nil
+}
 
 final class WakeController {
-    private var system: IOPMAssertionID = 0
-    private var display: IOPMAssertionID = 0
-    private(set) var error: String?
-    var active: Bool { system != 0 }
-    var displayActive: Bool { display != 0 }
+    private var assertion: IOPMAssertionID = 0
+    var active: Bool { assertion != 0 }
+    func start() -> Bool {
+        if active { return true }
+        let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn), "Mac Awake: keep system awake" as CFString, &assertion)
+        if result != kIOReturnSuccess { assertion = 0 }
+        return result == kIOReturnSuccess && active
+    }
+    func stop() {
+        if active, IOPMAssertionRelease(assertion) == kIOReturnSuccess { assertion = 0 }
+    }
+    deinit { stop() }
+}
 
-    private func acquire(_ type: String, name: String, id: inout IOPMAssertionID) -> Bool {
-        if id != 0 { return true }
-        var newID: IOPMAssertionID = 0
-        let result = IOPMAssertionCreateWithName(type as CFString,
-            IOPMAssertionLevel(kIOPMAssertionLevelOn), name as CFString, &newID)
-        guard result == kIOReturnSuccess, newID != 0 else {
-            error = "Ошибка IOKit: \(result)"
-            return false
+// Only fixed pmset commands are executed as root. No sudoers or persistent helper.
+final class LidController {
+    private var directory: URL?
+    var pendingOrActive: Bool { directory != nil }
+    var flag: Bool? { sleepDisabled(run(["-g"]).1) }
+
+    static let watchdog = #"""
+    set -eu
+    marker="$1"
+    owner="$2"
+    original=$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')
+    [ "$original" = 0 ] || exit 21
+    [ -f "$marker" ] || exit 22
+    /bin/kill -0 "$owner" 2>/dev/null || exit 23
+    restore() { /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1 || true; }
+    trap restore EXIT
+    trap 'exit 0' TERM INT HUP
+    /usr/bin/pmset -a disablesleep 1
+    [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] || exit 25
+    launched=$(/bin/date +%s)
+    while [ -f "$marker" ] && /bin/kill -0 "$owner" 2>/dev/null; do
+      [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] || break
+      IFS=' ' read -r deadline ac_only heartbeat < "$marker" || break
+      case "$deadline" in ''|*[!0-9]*) break;; esac
+      case "$ac_only" in 0|1) ;; *) break;; esac
+      now=$(/bin/date +%s)
+      case "$heartbeat" in ''|*[!0-9]*) break;; esac
+      [ $((now-launched)) -lt 15 ] || [ $((now-heartbeat)) -lt 15 ] || break
+      [ "$deadline" = 0 ] || [ "$now" -lt "$deadline" ] || break
+      battery=$(/usr/bin/pmset -g batt)
+      if ! printf '%s\n' "$battery" | /usr/bin/grep -q 'AC Power'; then
+        [ "$ac_only" = 0 ] || break
+        percent=$(printf '%s\n' "$battery" | /usr/bin/sed -nE 's/.*[[:space:]]([0-9]+)%;.*/\1/p' | /usr/bin/head -1)
+        case "$percent" in ''|*[!0-9]*) break;; esac
+        [ "$percent" -gt 15 ] || break
+      fi
+      /bin/sleep 1
+    done
+    """#
+
+    private func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    private func appleString(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+    private func write(_ deadline: Date?, acOnly: Bool) throws {
+        guard let directory else { return }
+        let value = "\(deadline.map { Int($0.timeIntervalSince1970) } ?? 0) \(acOnly ? 1 : 0) \(Int(Date().timeIntervalSince1970))\n"
+        try value.write(to: directory.appendingPathComponent("session"), atomically: true, encoding: .utf8)
+    }
+    func begin(deadline: Date?, acOnly: Bool) -> String? {
+        guard flag == false else { return "SleepDisabled is already enabled or unavailable. Run sudo pmset -a disablesleep 0 only if you own the setting." }
+        do {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("mac-awake-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            directory = url
+            try write(deadline, acOnly: acOnly)
+            let pid = ProcessInfo.processInfo.processIdentifier
+            // First authorization starts a bounded root watchdog, which restores the setting after the app exits.
+            let path = url.appendingPathComponent("session").path
+            let command = "/usr/bin/nohup /bin/bash -c " + quote(Self.watchdog) + " mac-awake " +
+                quote(path) + " " + quote(String(pid)) + " </dev/null >/dev/null 2>&1 &"
+            let script = NSAppleScript(source: "do shell script " + appleString(command) + " with administrator privileges")
+            var err: NSDictionary?
+            guard let script else { stop(); return "Cannot create authorization request." }
+            script.executeAndReturnError(&err)
+            if let err { stop(); return err[NSAppleScript.errorMessage] as? String ?? "Authorization failed." }
+            try write(deadline, acOnly: acOnly)
+            return nil
+        } catch { stop(); return error.localizedDescription }
+    }
+    func update(deadline: Date?, acOnly: Bool) -> Bool {
+        do { try write(deadline, acOnly: acOnly); return true } catch { return false }
+    }
+    func stop() {
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("session"))
+        try? FileManager.default.removeItem(at: directory)
+        self.directory = nil
+    }
+    deinit { stop() }
+}
+
+enum Language: String { case ru, en }
+enum PowerMode: String { case all, ac }
+enum LidMode: String { case open, closed }
+
+final class AwakeModel: ObservableObject {
+    @Published var page = "main"
+    @Published var custom = ""
+    @Published var language: Language = .ru
+    @Published var powerMode: PowerMode = .all
+    @Published var lidMode: LidMode = .open
+    @Published private(set) var enabled = false
+    @Published private(set) var busy = false
+    @Published private(set) var message = ""
+    @Published private(set) var deadline: Date?
+    @Published private(set) var selectedMinutes: Int?
+    @Published private(set) var remaining = ""
+    var statusChanged: (() -> Void)?
+    private let wake = WakeController()
+    private let lid = LidController()
+    private var tickTimer: Timer?
+    private var startLimit: Date?
+    private var stopLimit: Date?
+    private var sleepAfterStop = false
+    private var previouslySawFlag = false
+    private let defaults = UserDefaults.standard
+    init() {
+        language = Language(rawValue: defaults.string(forKey: "language") ?? "") ?? .ru
+        powerMode = PowerMode(rawValue: defaults.string(forKey: "powerMode") ?? "") ?? .all
+        lidMode = LidMode(rawValue: defaults.string(forKey: "lidMode") ?? "") ?? .open
+        tickTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(tickTimer!, forMode: .common)
+    }
+    func t(_ ru: String, _ en: String) -> String { language == .ru ? ru : en }
+    func setLanguage(_ value: Language) { language = value; defaults.set(value.rawValue, forKey: "language"); statusChanged?() }
+    func setPower(_ value: PowerMode) {
+        guard value != powerMode else { return }
+        if enabled || busy { stop() }
+        powerMode = value; defaults.set(value.rawValue, forKey: "powerMode")
+        message = t("Настройка сохранена", "Setting saved")
+    }
+    func setLid(_ value: LidMode) {
+        guard value != lidMode else { return }
+        if enabled || busy { stop() }
+        lidMode = value; defaults.set(value.rawValue, forKey: "lidMode")
+        message = t("Настройка сохранена", "Setting saved")
+    }
+    func setTimer(_ minutes: Int?) {
+        selectedMinutes = minutes
+        deadline = enabled || busy ? minutes.map { Date().addingTimeInterval(Double($0) * 60) } : nil
+        if lid.pendingOrActive, !lid.update(deadline: deadline, acOnly: powerMode == .ac) {
+            stop(reason: t("Ошибка таймера", "Timer update failed"))
         }
-        id = newID
+        updateRemaining()
+    }
+    func toggle() { if enabled { stop() } else if !busy { start() } }
+    func start() {
+        guard !busy, !enabled else { return }
+        let p = PowerSnapshot.current()
+        guard powerMode != .ac || p.ac else { message = t("Подключи питание", "Connect power"); return }
+        guard p.ac || (p.percent ?? 0) > 15 else { message = t("Заряд должен быть выше 15%", "Battery must be above 15%"); return }
+        message = ""
+        deadline = selectedMinutes.map { Date().addingTimeInterval(Double($0) * 60) }
+        guard wake.start() else { message = t("Не удалось предотвратить сон", "Unable to prevent sleep"); deadline = nil; return }
+        if lidMode == .closed {
+            busy = true; statusChanged?()
+            if let failure = lid.begin(deadline: nil, acOnly: powerMode == .ac) {
+                stop(reason: failure); return
+            }
+            startLimit = Date().addingTimeInterval(8)
+            message = t("Проверяем системный режим…", "Checking system mode…")
+        } else {
+            enabled = true; updateRemaining(); statusChanged?()
+        }
+    }
+    func stop(reason: String = "", sleep: Bool = false) {
+        let hadLid = lid.pendingOrActive
+        lid.stop()
+        wake.stop()
+        enabled = false; busy = hadLid; startLimit = nil
+        deadline = nil; remaining = ""; message = reason
+        previouslySawFlag = false
+        if sleep { selectedMinutes = nil }
+        sleepAfterStop = sleep
+        if hadLid { stopLimit = Date().addingTimeInterval(8) }
+        else if sleep { requestSleep() }
+        statusChanged?()
+    }
+    private func requestSleep() {
+        sleepAfterStop = false
+        DispatchQueue.global(qos: .utility).async {
+            let result = run(["sleepnow"])
+            if result.0 != 0 {
+                DispatchQueue.main.async { self.message = self.t("Система отклонила немедленный сон", "System rejected immediate sleep") }
+            }
+        }
+    }
+    private func updateRemaining() {
+        guard let deadline else { remaining = ""; return }
+        let seconds = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+        remaining = String(format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+    }
+    private func tick() {
+        if let limit = stopLimit {
+            if lid.flag == false {
+                stopLimit = nil; busy = false; statusChanged?()
+                if sleepAfterStop { requestSleep() }
+            } else if Date() >= limit {
+                stopLimit = nil; busy = false; sleepAfterStop = false
+                message = t("Сон не восстановлен. Выполни sudo pmset -a disablesleep 0.", "Sleep not restored. Run sudo pmset -a disablesleep 0.")
+                statusChanged?()
+            }
+            return
+        }
+        if let limit = startLimit {
+            if lid.flag == true {
+                enabled = true; busy = false; startLimit = nil; previouslySawFlag = true
+                deadline = selectedMinutes.map { Date().addingTimeInterval(Double($0) * 60) }
+                _ = lid.update(deadline: deadline, acOnly: powerMode == .ac)
+                message = ""; statusChanged?()
+            } else if Date() >= limit {
+                stop(reason: t("Режим закрытой крышки не включился", "Closed-lid mode failed to activate"))
+            }
+            return
+        }
+        guard enabled else { return }
+        if let deadline, Date() >= deadline {
+            stop(reason: t("Таймер завершён", "Timer finished"), sleep: true); return
+        }
+        let p = PowerSnapshot.current()
+        if powerMode == .ac && !p.ac { stop(reason: t("Питание отключено", "Power disconnected")); return }
+        if !p.ac && (p.percent ?? 0) <= 15 { stop(reason: t("Защита аккумулятора · 15%", "Battery protection · 15%")); return }
+        if lid.pendingOrActive && !lid.update(deadline: deadline, acOnly: powerMode == .ac) {
+            stop(reason: t("Не удалось обновить сеанс", "Unable to update session")); return
+        }
+        if lidMode == .closed && previouslySawFlag && lid.flag != true {
+            stop(reason: t("Системный режим отключён", "System mode stopped")); return
+        }
+        updateRemaining()
+    }
+    func shutdown() { lid.stop(); wake.stop(); tickTimer?.invalidate() }
+}
+
+struct Panel: View {
+    @ObservedObject var model: AwakeModel
+    private var t: (String, String) -> String { model.t }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                if model.page != "main" { icon("chevron.left", label: t("Назад", "Back")) { model.page = "main" } }
+                Text(model.page == "settings" ? t("Настройки", "Settings") : model.page == "help" ? t("Справка", "Help") : model.page == "timer" ? t("Таймер сна", "Sleep timer") : "Mac Awake")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                if model.page == "main" {
+                    icon("timer", label: t("Таймер", "Timer")) { model.page = "timer" }
+                    icon("questionmark.circle", label: t("Справка", "Help")) { model.page = "help" }
+                    icon("ellipsis", label: t("Настройки", "Settings")) { model.page = "settings" }
+                }
+            }
+            Divider()
+            switch model.page {
+            case "settings": settings
+            case "help": help
+            case "timer": timer
+            default: main
+            }
+        }
+        .padding(18)
+        .frame(width: 318)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    private func icon(_ name: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: name).font(.system(size: 15, weight: .medium)).frame(width: 25, height: 25) }
+            .buttonStyle(.plain).help(label).accessibilityLabel(label)
+    }
+    private var main: some View {
+        VStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Circle().fill(model.enabled ? Color.green.opacity(0.12) : Color.secondary.opacity(0.10)).frame(width: 68, height: 68)
+                Image(systemName: model.enabled ? "bolt.fill" : "moon").font(.system(size: 33, weight: .medium))
+                    .foregroundStyle(model.enabled ? Color.green : .secondary).frame(width: 68, height: 68)
+                Circle().fill(model.enabled ? Color.green : Color.red).frame(width: 11, height: 11)
+                    .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2)).offset(x: -4, y: -4)
+            }
+            Text(model.enabled ? t("Mac Awake работает", "Mac Awake is running") : t("Mac Awake не работает", "Mac Awake is not running"))
+                .font(.system(size: 18, weight: .semibold)).multilineTextAlignment(.center)
+            if model.busy { ProgressView().controlSize(.small) }
+            if !model.remaining.isEmpty { Label(model.remaining, systemImage: "timer").font(.system(.subheadline, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary) }
+            else if let minutes = model.selectedMinutes { Text(t("Таймер: \(minutes) мин", "Timer: \(minutes) min")).font(.caption).foregroundStyle(.secondary) }
+            if !model.message.isEmpty { Text(model.message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+            Button { model.toggle() } label: {
+                Text(model.enabled ? t("Выключить", "Turn off") : t("Включить", "Turn on"))
+                    .font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 7)
+            }
+            .buttonStyle(.borderedProminent).tint(model.enabled ? Color.secondary : Color.accentColor).disabled(model.busy)
+        }.frame(maxWidth: .infinity)
+    }
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(t("Источник питания", "Power source")).font(.subheadline.weight(.semibold))
+            Picker("", selection: Binding(get: { model.powerMode }, set: { model.setPower($0) })) {
+                Text(t("От сети и батареи", "AC and battery")).tag(PowerMode.all)
+                Text(t("Только от сети", "AC only")).tag(PowerMode.ac)
+            }.pickerStyle(.radioGroup).labelsHidden()
+            Divider()
+            Text(t("Крышка MacBook", "MacBook lid")).font(.subheadline.weight(.semibold))
+            Picker("", selection: Binding(get: { model.lidMode }, set: { model.setLid($0) })) {
+                Text(t("Только открытая", "Open lid only")).tag(LidMode.open)
+                Text(t("Открытая и закрытая", "Open and closed lid")).tag(LidMode.closed)
+            }.pickerStyle(.radioGroup).labelsHidden()
+            Text(t("Закрытая крышка требует пароль администратора. При изменении режима активная сессия остановится.", "Closed-lid mode requires admin approval. Changing the mode stops an active session."))
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            Text(t("Язык", "Language")).font(.subheadline.weight(.semibold))
+            Picker("", selection: Binding(get: { model.language }, set: { model.setLanguage($0) })) {
+                Text("Русский").tag(Language.ru)
+                Text("English").tag(Language.en)
+            }.pickerStyle(.segmented).labelsHidden()
+            Divider()
+            Button(t("Выйти из Mac Awake", "Quit Mac Awake")) { NSApplication.shared.terminate(nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
+        }.disabled(model.busy)
+    }
+    private var timer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("Отключить защиту и перевести Mac в сон через:", "Turn off protection and put Mac to sleep after:")).font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach([1,3,5,12,24], id: \.self) { hours in
+                    Button { model.setTimer(hours * 60); model.page = "main" } label: {
+                        Text("\(hours) " + t("ч", "h")).frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).tint(model.selectedMinutes == hours * 60 ? .accentColor : .secondary)
+                }
+                Button(t("Без таймера", "No timer")) { model.setTimer(nil); model.page = "main" }
+                    .font(.caption).buttonStyle(.bordered)
+            }
+            Divider()
+            Text(t("Своё время (минуты)", "Custom time (minutes)")).font(.subheadline.weight(.semibold))
+            HStack {
+                TextField("90", text: $model.custom).textFieldStyle(.roundedBorder)
+                Button(t("Готово", "Done")) { if let n = Int(model.custom), (1...10080).contains(n) { model.setTimer(n); model.page = "main" } }
+                    .disabled(!(Int(model.custom).map { (1...10080).contains($0) } ?? false))
+            }
+            Text(t("Если приложение выключено, отсчёт начнётся после включения.", "If the app is off, the countdown starts when you turn it on.")).font(.caption).foregroundStyle(.secondary)
+        }.disabled(model.busy)
+    }
+    private var help: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t("Mac Awake сохраняет работу локальных проектов, ChatGPT и Codex, не позволяя Mac автоматически уснуть.", "Mac Awake keeps local projects, ChatGPT and Codex running by preventing automatic sleep."))
+            Text(t("1. Выбери питание и режим крышки в настройках.\n2. Нажми «Включить». Для закрытой крышки подтверди запрос администратора.\n3. При необходимости установи таймер.", "1. Choose power and lid modes in Settings.\n2. Click Turn on. Approve the admin request for closed-lid mode.\n3. Set a timer if needed."))
+            Text(t("Экран может погаснуть и Mac может заблокироваться — это не сон. На батарее защита отключается при 15%. Не оставляй работающий Mac в закрытом рюкзаке: обеспечь вентиляцию.", "The display may turn off or lock — this is not sleep. Protection stops at 15% battery. Do not keep a running Mac in a closed bag: ensure ventilation."))
+                .foregroundStyle(.secondary)
+            Text(t("При непредвиденном сбое режима крышки: sudo pmset -a disablesleep 0", "If closed-lid mode fails unexpectedly: sudo pmset -a disablesleep 0")).foregroundStyle(.secondary)
+            Divider()
+            Link("GITHUB doublden", destination: URL(string: "https://github.com/doublden")!)
+            Text("© 2027 doublden").font(.caption).foregroundStyle(.secondary)
+        }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+func trayImage(active: Bool) -> NSImage {
+    let size = NSSize(width: 24, height: 22)
+    let image = NSImage(size: size, flipped: false) { _ in
+        let symbol = NSImage(systemSymbolName: active ? "bolt.fill" : "moon", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .semibold))
+        if let symbol {
+            let rect = NSRect(x: (24 - symbol.size.width)/2, y: 6, width: symbol.size.width, height: symbol.size.height)
+            let tinted = NSImage(size: symbol.size, flipped: false) { r in
+                symbol.draw(in: r)
+                NSColor.white.withAlphaComponent(active ? 1.0 : 0.65).set()
+                r.fill(using: .sourceIn)
+                return true
+            }
+            tinted.draw(in: rect)
+        }
+        (active ? NSColor.systemGreen : NSColor.systemRed).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 10, y: 1, width: 4, height: 4)).fill()
         return true
     }
-
-    private func release(_ id: inout IOPMAssertionID) {
-        guard id != 0 else { return }
-        let result = IOPMAssertionRelease(id)
-        if result == kIOReturnSuccess { id = 0 }
-        else { error = "Не удалось освободить запрос: \(result)" }
-    }
-
-    func setActive(_ enabled: Bool) {
-        error = nil
-        if enabled {
-            _ = acquire(kIOPMAssertionTypePreventUserIdleSystemSleep,
-                name: "Mac Awake: keep system awake", id: &system)
-        } else {
-            release(&display)
-            release(&system)
-        }
-    }
-
-    func setDisplay(_ enabled: Bool) {
-        error = nil
-        if enabled && active {
-            _ = acquire(kIOPMAssertionTypePreventUserIdleDisplaySleep,
-                name: "Mac Awake: keep display awake", id: &display)
-        } else {
-            release(&display)
-        }
-    }
-
-    deinit {
-        if display != 0 { IOPMAssertionRelease(display) }
-        if system != 0 { IOPMAssertionRelease(system) }
-    }
+    image.isTemplate = false
+    return image
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let wake = WakeController()
-    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let menu = NSMenu()
-    private let stateItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let hintItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let toggleItem = NSMenuItem(title: "", action: #selector(toggle), keyEquivalent: "")
-    private let displayItem = NSMenuItem(title: "Не выключать экран", action: #selector(toggleDisplay), keyEquivalent: "")
-
+    let model = AwakeModel()
+    let status = NSStatusBar.system.statusItem(withLength: 25)
+    let popover = NSPopover()
     func applicationDidFinishLaunching(_ notification: Notification) {
-        menu.autoenablesItems = false
-        stateItem.isEnabled = false
-        hintItem.isEnabled = false
-        toggleItem.target = self
-        displayItem.target = self
-        menu.addItem(stateItem)
-        menu.addItem(hintItem)
-        menu.addItem(.separator())
-        menu.addItem(toggleItem)
-        menu.addItem(displayItem)
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Выйти из Mac Awake", action: #selector(quitApp), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-        status.menu = menu
-        wake.setActive(true)
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = NSHostingController(rootView: Panel(model: model))
+        status.button?.target = self
+        status.button?.action = #selector(showPanel)
+        model.statusChanged = { [weak self] in self?.refresh() }
         refresh()
+        // Closed-lid mode always requires an explicit action; do not request authorization on launch.
     }
-
-    private func refresh() {
-        let enabled = wake.active
-        let symbol = enabled ? "bolt.circle.fill" : "moon.circle"
-        let description = enabled ? "Mac Awake: сон отключён" : "Mac Awake: сон разрешён"
-        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
-        icon?.isTemplate = true
-        status.button?.image = icon
-        if icon == nil { status.button?.title = enabled ? "⚡" : "☾" }
-        status.button?.toolTip = wake.error ?? description
-        stateItem.title = enabled ? "● Mac Awake включён" : "○ Mac Awake выключен"
-        hintItem.title = wake.error ?? (enabled ? "Работает и от аккумулятора" : "Обычный режим сна")
-        toggleItem.title = enabled ? "Разрешить сон" : "Не давать Mac засыпать"
-        toggleItem.isEnabled = true
-        displayItem.state = wake.displayActive ? .on : .off
-        displayItem.isEnabled = enabled
+    func refresh() {
+        status.button?.image = trayImage(active: model.enabled)
+        status.button?.toolTip = model.enabled ? model.t("Mac Awake работает", "Mac Awake is running") : model.t("Mac Awake не работает", "Mac Awake is not running")
+        status.button?.setAccessibilityLabel(status.button?.toolTip ?? "Mac Awake")
     }
-
-    @objc private func toggle() {
-        wake.setActive(!wake.active)
-        refresh()
+    @objc func showPanel() {
+        guard let button = status.button else { return }
+        if popover.isShown { popover.performClose(nil) }
+        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
     }
-
-    @objc private func toggleDisplay() {
-        wake.setDisplay(!wake.displayActive)
-        refresh()
-    }
-
-    @objc private func quitApp() { NSApplication.shared.terminate(nil) }
-    func applicationWillTerminate(_ notification: Notification) { wake.setActive(false) }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showPanel(); return false }
+    func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
 }
 
 if CommandLine.arguments.contains("--self-test") {
-    func assertions() -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
-        process.arguments = ["-g", "assertions"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        do { try process.run() } catch { print("FAIL: pmset: \(error)"); exit(1) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { print("FAIL: pmset"); exit(1) }
-        return String(decoding: data, as: UTF8.self)
-    }
-    func registered(_ name: String) -> Bool {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        return assertions().split(separator: "\n").contains {
-            $0.contains("pid \(pid)(") && $0.contains(name)
-        }
+    func check(_ condition: @autoclosure () -> Bool, _ name: String) {
+        if !condition() { print("FAIL: \(name)"); exit(1) }
     }
     let wake = WakeController()
-    wake.setActive(true)
-    guard wake.active, wake.error == nil else { print("FAIL: \(wake.error ?? "system")"); exit(1) }
-    guard registered("Mac Awake: keep system awake") else { print("FAIL: pmset system"); exit(1) }
-    wake.setDisplay(true)
-    guard wake.displayActive, wake.error == nil else { print("FAIL: \(wake.error ?? "display")"); exit(1) }
-    guard registered("Mac Awake: keep display awake") else { print("FAIL: pmset display"); exit(1) }
-    wake.setDisplay(false)
-    guard wake.active, !wake.displayActive, wake.error == nil else { print("FAIL: display release"); exit(1) }
-    guard !registered("Mac Awake: keep display awake") else { print("FAIL: pmset display release"); exit(1) }
-    wake.setActive(false)
-    guard !wake.active, !wake.displayActive, wake.error == nil else { print("FAIL: system release"); exit(1) }
-    guard !registered("Mac Awake: keep system awake") else { print("FAIL: pmset system release"); exit(1) }
-    print("PASS: system/display assertions verified by pmset, independent toggle, release")
+    check(wake.start(), "assertion create")
+    let pid = ProcessInfo.processInfo.processIdentifier
+    func registered() -> Bool { run(["-g", "assertions"]).1.split(separator: "\n").contains { $0.contains("pid \(pid)(") && $0.contains("Mac Awake: keep system awake") } }
+    check(registered(), "assertion visible in pmset")
+    wake.stop()
+    check(!wake.active && !registered(), "assertion released")
+    check(PowerSnapshot.parse("Now drawing from 'AC Power'\n -InternalBattery-0 100%; charging;").ac, "AC parse")
+    check(PowerSnapshot.parse("Now drawing from 'Battery Power'\n -InternalBattery-0 15%; discharging;").percent == 15, "battery parse")
+    check(sleepDisabled("SleepDisabled\t\t1") == true, "closed state")
+    check(sleepDisabled("SleepDisabled\t\t0") == false, "open state")
+    check(sleepDisabled("unknown") == nil, "unavailable state")
+    let sh = Process()
+    sh.executableURL = URL(fileURLWithPath: "/bin/bash")
+    sh.arguments = ["-n", "-c", LidController.watchdog]
+    try! sh.run(); sh.waitUntilExit()
+    check(sh.terminationStatus == 0, "watchdog syntax")
+    print("PASS: assertion, power and flag parsing, watchdog syntax")
     exit(0)
 }
-
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.setActivationPolicy(.accessory)
