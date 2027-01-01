@@ -57,6 +57,9 @@ final class WakeController {
 // Only fixed pmset commands are executed as root. No sudoers or persistent helper.
 final class LidController {
     private var directory: URL?
+    private var task: Process?
+    private var output: Pipe?
+    var helperRunning: Bool { task?.isRunning == true }
     var pendingOrActive: Bool { directory != nil }
     var flag: Bool? { sleepDisabled(run(["-g"]).1) }
 
@@ -64,15 +67,20 @@ final class LidController {
     set -eu
     marker="$1"
     owner="$2"
+    fail() { printf "%s\n" "$2" >&2; exit "$1"; }
     original=$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')
-    [ "$original" = 0 ] || exit 21
-    [ -f "$marker" ] || exit 22
-    /bin/kill -0 "$owner" 2>/dev/null || exit 23
+    [ "$original" = 0 ] || fail 21 "SleepDisabled baseline is not 0 (value: ${original:-missing})"
+    [ -f "$marker" ] || fail 22 "Session marker missing"
+    /bin/kill -0 "$owner" 2>/dev/null || fail 23 "App process is unavailable"
     restore() { /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1 || true; }
     trap restore EXIT
     trap 'exit 0' TERM INT HUP
-    /usr/bin/pmset -a disablesleep 1
-    [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] || exit 25
+    /usr/bin/pmset -a disablesleep 1 || fail 24 "pmset rejected disablesleep 1"
+    for attempt in 1 2 3 4 5; do
+      [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] && break
+      /bin/sleep 0.2
+    done
+    [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] || fail 25 "pmset did not report SleepDisabled 1"
     launched=$(/bin/date +%s)
     while [ -f "$marker" ] && /bin/kill -0 "$owner" 2>/dev/null; do
       [ "$(/usr/bin/pmset -g | /usr/bin/awk 'tolower($1)=="sleepdisabled" {print $2; exit}')" = 1 ] || break
@@ -94,7 +102,6 @@ final class LidController {
     done
     """#
 
-    private func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     private func appleString(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
@@ -103,7 +110,27 @@ final class LidController {
         let value = "\(deadline.map { Int($0.timeIntervalSince1970) } ?? 0) \(acOnly ? 1 : 0) \(Int(Date().timeIntervalSince1970))\n"
         try value.write(to: directory.appendingPathComponent("session"), atomically: true, encoding: .utf8)
     }
+    static func shellCommand(source: String, marker: String, owner: Int32) -> String {
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let payload = Data(source.utf8).base64EncodedString()
+        return "/bin/bash -c \"$(/usr/bin/printf '%s' " + quoted(payload) +
+            " | /usr/bin/base64 -D)\" mac-awake " + quoted(marker) + " " + String(owner)
+    }
+
+    // Collect errors only after the foreground task exits, avoiding blocking the menu.
+    func finishedDiagnostic() -> String? {
+        guard let task, !task.isRunning else { return nil }
+        let code = task.terminationStatus
+        let contents = output?.fileHandleForReading.readDataToEndOfFile() ?? Data()
+        self.task = nil
+        output = nil
+        let detail = String(decoding: contents, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return detail.isEmpty ? "Helper exited (code \(code))" : detail
+    }
+
     func begin(deadline: Date?, acOnly: Bool) -> String? {
+        guard !helperRunning else { return "Previous administrator request is still running. Cancel it and retry." }
+        _ = finishedDiagnostic()
         guard flag == false else { return "SleepDisabled is already enabled or unavailable. Run sudo pmset -a disablesleep 0 only if you own the setting." }
         do {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("mac-awake-" + UUID().uuidString, isDirectory: true)
@@ -111,16 +138,19 @@ final class LidController {
             directory = url
             try write(deadline, acOnly: acOnly)
             let pid = ProcessInfo.processInfo.processIdentifier
-            // First authorization starts a bounded root watchdog, which restores the setting after the app exits.
             let path = url.appendingPathComponent("session").path
-            let command = "/usr/bin/nohup /bin/bash -c " + quote(Self.watchdog) + " mac-awake " +
-                quote(path) + " " + quote(String(pid)) + " </dev/null >/dev/null 2>&1 &"
-            let script = NSAppleScript(source: "do shell script " + appleString(command) + " with administrator privileges")
-            var err: NSDictionary?
-            guard let script else { stop(); return "Cannot create authorization request." }
-            script.executeAndReturnError(&err)
-            if let err { stop(); return err[NSAppleScript.errorMessage] as? String ?? "Authorization failed." }
-            try write(deadline, acOnly: acOnly)
+            let command = Self.shellCommand(source: Self.watchdog, marker: path, owner: pid)
+            let script = "with timeout of 604800 seconds\n" +
+                "do shell script " + appleString(command) + " with administrator privileges\nend timeout"
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", script]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            task = process
+            output = pipe
             return nil
         } catch { stop(); return error.localizedDescription }
     }
@@ -204,8 +234,8 @@ final class AwakeModel: ObservableObject {
             if let failure = lid.begin(deadline: nil, acOnly: powerMode == .ac) {
                 stop(reason: failure); return
             }
-            startLimit = Date().addingTimeInterval(8)
-            message = t("Проверяем системный режим…", "Checking system mode…")
+            startLimit = Date().addingTimeInterval(180)
+            message = t("Подтверди запрос администратора…", "Approve the administrator request…")
         } else {
             enabled = true; updateRemaining(); statusChanged?()
         }
@@ -250,13 +280,20 @@ final class AwakeModel: ObservableObject {
             return
         }
         if let limit = startLimit {
-            if lid.flag == true {
+            if let failure = lid.finishedDiagnostic() {
+                stop(reason: t("Не удалось включить режим крышки: ", "Closed-lid setup failed: ") + failure)
+                return
+            }
+            guard lid.update(deadline: nil, acOnly: powerMode == .ac) else {
+                stop(reason: t("Не удалось обновить сеанс", "Unable to update session")); return
+            }
+            if lid.flag == true && lid.helperRunning {
                 enabled = true; busy = false; startLimit = nil; previouslySawFlag = true
                 deadline = selectedMinutes.map { Date().addingTimeInterval(Double($0) * 60) }
                 _ = lid.update(deadline: deadline, acOnly: powerMode == .ac)
                 message = ""; statusChanged?()
             } else if Date() >= limit {
-                stop(reason: t("Режим закрытой крышки не включился", "Closed-lid mode failed to activate"))
+                stop(reason: t("Время подтверждения истекло. Отмени запрос и попробуй снова.", "Authorization timed out. Cancel the request and try again."))
             }
             return
         }
@@ -270,13 +307,19 @@ final class AwakeModel: ObservableObject {
         if lid.pendingOrActive && !lid.update(deadline: deadline, acOnly: powerMode == .ac) {
             stop(reason: t("Не удалось обновить сеанс", "Unable to update session")); return
         }
-        if lidMode == .closed && previouslySawFlag && lid.flag != true {
-            stop(reason: t("Системный режим отключён", "System mode stopped")); return
+        if lidMode == .closed && previouslySawFlag {
+            let diagnostic = lid.finishedDiagnostic()
+            if diagnostic != nil || lid.flag != true {
+                stop(reason: t("Системный режим отключён", "System mode stopped") + (diagnostic.map { ": " + $0 } ?? "")); return
+            }
         }
         updateRemaining()
     }
     func shutdown() { lid.stop(); wake.stop(); tickTimer?.invalidate() }
 }
+
+// One size for every page prevents NSPopover from recentering around a changing intrinsic height.
+private let panelSize = NSSize(width: 318, height: 300)
 
 struct Panel: View {
     @ObservedObject var model: AwakeModel
@@ -295,16 +338,23 @@ struct Panel: View {
                 }
             }
             Divider()
-            switch model.page {
-            case "settings": settings
-            case "help": help
-            case "timer": timer
-            default: main
+            ScrollView(.vertical, showsIndicators: true) {
+                Group {
+                    switch model.page {
+                    case "settings": settings
+                    case "help": help
+                    case "timer": timer
+                    default: main
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 3)
             }
+            .id(model.page)
+            .frame(maxHeight: .infinity)
         }
         .padding(18)
-        .frame(width: 318)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: panelSize.width, height: panelSize.height, alignment: .topLeading)
     }
     private func icon(_ name: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: name).font(.system(size: 15, weight: .medium)).frame(width: 25, height: 25) }
@@ -324,7 +374,7 @@ struct Panel: View {
             if model.busy { ProgressView().controlSize(.small) }
             if !model.remaining.isEmpty { Label(model.remaining, systemImage: "timer").font(.system(.subheadline, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary) }
             else if let minutes = model.selectedMinutes { Text(t("Таймер: \(minutes) мин", "Timer: \(minutes) min")).font(.caption).foregroundStyle(.secondary) }
-            if !model.message.isEmpty { Text(model.message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+            if !model.message.isEmpty { Text(model.message).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled) }
             Button { model.toggle() } label: {
                 Text(model.enabled ? t("Выключить", "Turn off") : t("Включить", "Turn on"))
                     .font(.system(size: 15, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 7)
@@ -388,7 +438,7 @@ struct Panel: View {
             Text(t("При непредвиденном сбое режима крышки: sudo pmset -a disablesleep 0", "If closed-lid mode fails unexpectedly: sudo pmset -a disablesleep 0")).foregroundStyle(.secondary)
             Divider()
             Link("GITHUB doublden", destination: URL(string: "https://github.com/doublden")!)
-            Text("© 2027 doublden").font(.caption).foregroundStyle(.secondary)
+            Text("Mac Awake " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1") + " · © 2027 doublden").font(.caption).foregroundStyle(.secondary)
         }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -423,7 +473,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: Panel(model: model))
+        let controller = NSHostingController(rootView: Panel(model: model))
+        controller.sizingOptions = []
+        controller.view.frame = NSRect(origin: .zero, size: panelSize)
+        popover.contentViewController = controller
+        popover.contentSize = panelSize
         status.button?.target = self
         status.button?.action = #selector(showPanel)
         model.statusChanged = { [weak self] in self?.refresh() }
@@ -438,7 +492,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showPanel() {
         guard let button = status.button else { return }
         if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        else {
+            model.page = "main"
+            popover.contentSize = panelSize
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showPanel(); return false }
     func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
@@ -465,7 +523,17 @@ if CommandLine.arguments.contains("--self-test") {
     sh.arguments = ["-n", "-c", LidController.watchdog]
     try! sh.run(); sh.waitUntilExit()
     check(sh.terminationStatus == 0, "watchdog syntax")
-    print("PASS: assertion, power and flag parsing, watchdog syntax")
+    let shell = Process()
+    shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+    let expected = "path with ' apostrophe and space"
+    shell.arguments = ["-c", LidController.shellCommand(source: "printf '%s' \"$1\"", marker: expected, owner: 123)]
+    let pipe = Pipe()
+    shell.standardOutput = pipe
+    try! shell.run()
+    let decoded = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    shell.waitUntilExit()
+    check(shell.terminationStatus == 0 && decoded == expected, "encoded shell command and path escaping")
+    print("PASS: assertion, power and flag parsing, watchdog syntax, command encoding")
     exit(0)
 }
 let app = NSApplication.shared

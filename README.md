@@ -4,7 +4,7 @@
 
 **Mac Awake** — маленькое нативное приложение для строки меню macOS. Оно помогает продолжать вайбкодинг, локальные сборки, задачи Codex и ChatGPT, когда ты отошёл от компьютера. Можно удерживать Mac активным от сети и аккумулятора, в том числе с закрытой крышкой.
 
-**0.2.0 · macOS 13+ · Apple Silicon (ARM64).** Сборка из исходников также возможна на Intel.
+**0.2.1 · macOS 13+ · Apple Silicon (ARM64).** Сборка из исходников также возможна на Intel.
 
 ## Возможности
 
@@ -18,11 +18,11 @@
 
 ## Установка и запуск
 
-1. Распакуй архив `Mac-Awake-0.2.0-arm64.zip` (если получена готовая сборка) или собери приложение по инструкции ниже.
-2. Перетащи `Mac Awake.app` в Finder → Программы (Applications). Для поиска через Spotlight нажми ⌘ + Пробел и введи Mac Awake.
+1. Распакуй архив `Mac-Awake-0.2.1-arm64.zip` (если получена готовая сборка) или собери приложение по инструкции ниже.
+2. Перетащи `Mac Awake.app` в Finder → Программы (Applications). Если уже установлена старая версия, сначала выйди из неё, затем замени приложение. Для поиска через Spotlight нажми ⌘ + Пробел и введи Mac Awake.
 3. Открой приложение двойным щелчком — в строке меню появится иконка. Сборка подписана локальной ad-hoc подписью, не нотарифицирована Apple; если macOS блокирует запуск, используй только файл, происхождению которого доверяешь, и штатное разрешение запуска в настройках macOS.
 4. В меню выбери троеточие → источник питания и режим крышки, затем нажми «Включить».
-5. Для режима закрытой крышки подтверди запрос администратора macOS. Пароль вводится в системном окне и не сохраняется приложением. Режим подтверждается только после проверки `SleepDisabled`.
+5. Для режима закрытой крышки подтверди запрос администратора macOS. Пароль вводится в системном окне и не сохраняется приложением. Режим подтверждается только после проверки `SleepDisabled`. Запрос теперь исполняется в отслеживаемом процессе; при ошибке приложение показывает системную диагностику.
 6. Чтобы отключить защиту, нажми «Выключить». Для выхода открой троеточие → «Выйти из Mac Awake».
 
 ### Ярлык, Dock и рабочий стол
@@ -54,7 +54,7 @@ python3 scripts/test-watchdog.py
 
 **Mac Awake** is a lightweight, native macOS menu bar utility for vibe coding and unattended local projects. It keeps your Mac active while builds, Codex, or ChatGPT tasks run, including on battery and optionally with the lid closed.
 
-**0.2.0 · macOS 13+ · Apple Silicon (ARM64).** Source builds also support Intel.
+**0.2.1 · macOS 13+ · Apple Silicon (ARM64).** Source builds also support Intel.
 
 ### Features
 
@@ -68,11 +68,11 @@ python3 scripts/test-watchdog.py
 
 ### Installation and use
 
-1. Extract `Mac-Awake-0.2.0-arm64.zip` if you have a prebuilt package, or build from source.
-2. Drag `Mac Awake.app` into Finder → Applications. Use Command + Space and search for Mac Awake in Spotlight.
+1. Extract `Mac-Awake-0.2.1-arm64.zip` if you have a prebuilt package, or build from source.
+2. Drag `Mac Awake.app` into Finder → Applications. Quit the older version first, then replace it. Use Command + Space and search for Mac Awake in Spotlight.
 3. Double-click the app. Its icon appears in the menu bar. The local build is ad-hoc signed, not notarized by Apple; only allow the app through normal macOS controls if you trust its origin.
 4. Open the ellipsis settings, select the power and lid modes, then click **Turn on**.
-5. Closed-lid mode requires confirmation in the macOS administrator dialog. The app does not store your password. Activation is confirmed only after checking the system's `SleepDisabled` flag.
+5. Closed-lid mode requires confirmation in the macOS administrator dialog. The app does not store your password. Activation is confirmed only after checking the system's `SleepDisabled` flag. The tracked authorization process exposes the system error if activation fails.
 6. Click **Turn off** to restore normal sleep; use the ellipsis menu to quit.
 
 ### Desktop shortcut, Dock and search
